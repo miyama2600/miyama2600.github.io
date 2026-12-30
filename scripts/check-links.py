@@ -20,7 +20,9 @@ UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 )
-ATTR = re.compile(r"""(?:href|src)\s*=\s*["'](https?://[^"'#\s]+)["']""", re.I)
+ATTR = re.compile(r"""<(a|img|script|link)\b[^>]*?(?:href|src)\s*=\s*["'](https?://[^"'#\s]+)["'][^>]*>""", re.I)
+REL = re.compile(r"""rel\s*=\s*["']([^"']+)["']""", re.I)
+SKIP_RELS = {"preconnect", "dns-prefetch", "icon", "shortcut icon", "stylesheet", "canonical"}
 
 
 def collect(root: Path) -> dict[str, set[str]]:
@@ -29,7 +31,11 @@ def collect(root: Path) -> dict[str, set[str]]:
         if ".git" in html.parts or ".github" in html.parts:
             continue
         text = html.read_text(encoding="utf-8", errors="ignore")
-        for url in ATTR.findall(text):
+        for tag, url, full in ((m.group(1), m.group(2), m.group(0)) for m in ATTR.finditer(text)):
+            if tag.lower() == "link":
+                rel = REL.search(full)
+                if rel and rel.group(1).strip().lower() in SKIP_RELS:
+                    continue
             found.setdefault(url, set()).add(str(html.relative_to(root)))
     return found
 
@@ -41,12 +47,12 @@ def check(url: str) -> tuple[str, str]:
             with urllib.request.urlopen(req, timeout=20) as res:
                 return ("dead", f"HTTP {res.status}") if res.status >= 500 else ("ok", f"HTTP {res.status}")
         except urllib.error.HTTPError as e:
+            if method == "HEAD" and e.code in (404, 405, 501):
+                continue  # some sites refuse HEAD; confirm with GET
             if e.code in (404, 410):
                 return ("dead", f"HTTP {e.code}")
             if e.code >= 500:
                 return ("dead", f"HTTP {e.code}")
-            if e.code in (405, 501) and method == "HEAD":
-                continue
             return ("warn", f"HTTP {e.code}")
         except Exception as e:  # DNS, connect, timeout, SSL...
             if method == "HEAD":
